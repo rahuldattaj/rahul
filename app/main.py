@@ -1,0 +1,150 @@
+import os
+import sqlite3
+from dotenv import load_dotenv
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, Request, Form, HTTPException
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR.parent / ".env")
+DB_PATH = BASE_DIR / "portfolio.db"
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "rahul")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "change-me-now")
+SESSION_SECRET = os.getenv("SESSION_SECRET", "dev-secret-change-before-deploy")
+
+app = FastAPI(title="Rahul Datta Juturu | Portfolio")
+app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, same_site="lax", https_only=False)
+app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+templates = Jinja2Templates(directory=BASE_DIR / "templates")
+
+DEFAULT_PROFILE = {
+    "name": "Rahul Datta Juturu",
+    "role": "B.Tech Student · CSE (AI & ML)",
+    "tagline": "I turn ideas into visuals, and curiosity into skills.",
+    "location": "India",
+    "about": "I’m Rahul, a third-year B.Tech student in Computer Science and Engineering (Artificial Intelligence & Machine Learning). I enjoy exploring creative tools and making visual edits in my free time. Video editing and image creation are personal creative outlets that let me experiment, learn and express ideas.",
+    "email": "",
+    "whatsapp": "",
+    "instagram": "",
+    "availability": "Open to learning, collaborations and creative conversations",
+    "education": "B.Tech — CSE (AI & ML)|2024–2028|Currently pursuing · Third year\nIntermediate — Narayana, Proddatur|2022–2024|Completed\nSchooling — Montessori, Kurnool|5th to 10th grade|Completed 10th in 2022",
+    "skills": "Video Editing\nAI Image Generation\nPhoto Editing\nCreative Visual Storytelling",
+    "languages": "English\nTelugu",
+    "certifications": "No certifications yet — currently focused on my B.Tech degree and building practical skills."
+}
+
+def connect():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init_db():
+    with connect() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS profile (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            name TEXT, role TEXT, tagline TEXT, location TEXT, about TEXT,
+            email TEXT, whatsapp TEXT, instagram TEXT, availability TEXT,
+            education TEXT, skills TEXT, languages TEXT, certifications TEXT
+        )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS projects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL, category TEXT DEFAULT '', description TEXT DEFAULT '',
+            url TEXT DEFAULT ''
+        )""")
+        row = conn.execute("SELECT id FROM profile WHERE id=1").fetchone()
+        if not row:
+            cols = ", ".join(DEFAULT_PROFILE.keys())
+            marks = ", ".join("?" for _ in DEFAULT_PROFILE)
+            conn.execute(f"INSERT INTO profile (id, {cols}) VALUES (1, {marks})",
+                         tuple(DEFAULT_PROFILE.values()))
+        count = conn.execute("SELECT COUNT(*) AS n FROM projects").fetchone()["n"]
+        if count == 0:
+            conn.execute("INSERT INTO projects (title,category,description,url) VALUES (?,?,?,?)",
+                         ("Personal edits", "VIDEO / VISUALS", "A space for the edits and visual experiments I create for the joy of making.", ""))
+            conn.execute("INSERT INTO projects (title,category,description,url) VALUES (?,?,?,?)",
+                         ("AI image experiments", "GENERATIVE ART", "Exploring ideas, styles and visual concepts with AI image-generation tools.", ""))
+
+init_db()
+
+def get_data():
+    with connect() as conn:
+        profile = dict(conn.execute("SELECT * FROM profile WHERE id=1").fetchone())
+        projects = [dict(r) for r in conn.execute("SELECT * FROM projects ORDER BY id DESC")]
+    return profile, projects
+
+def admin_required(request: Request):
+    if not request.session.get("admin"):
+        raise HTTPException(status_code=401, detail="Please sign in at /admin/login")
+
+@app.get("/", response_class=HTMLResponse)
+async def home(request: Request):
+    profile, projects = get_data()
+    return templates.TemplateResponse(request=request, name="index.html", context={
+        "profile": profile, "projects": projects
+    })
+
+@app.get("/admin", response_class=HTMLResponse)
+async def admin(request: Request):
+    if not request.session.get("admin"):
+        return RedirectResponse("/admin/login", status_code=303)
+    profile, projects = get_data()
+    return templates.TemplateResponse(request=request, name="admin.html", context={
+        "profile": profile, "projects": projects, "saved": request.query_params.get("saved")
+    })
+
+@app.get("/admin/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    return templates.TemplateResponse(request=request, name="login.html", context={"error": None})
+
+@app.post("/admin/login")
+async def login(request: Request, username: str = Form(...), password: str = Form(...)):
+    if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
+        request.session["admin"] = True
+        return RedirectResponse("/admin", status_code=303)
+    return templates.TemplateResponse(request=request, name="login.html", context={
+        "error": "Incorrect username or password."
+    }, status_code=401)
+
+@app.post("/admin/logout")
+async def logout(request: Request):
+    request.session.clear()
+    return RedirectResponse("/", status_code=303)
+
+@app.post("/admin/profile")
+async def save_profile(
+    request: Request,
+    name: str = Form(...), role: str = Form(""), tagline: str = Form(""),
+    location: str = Form(""), about: str = Form(""), email: str = Form(""),
+    whatsapp: str = Form(""), instagram: str = Form(""), availability: str = Form(""),
+    education: str = Form(""), skills: str = Form(""), languages: str = Form(""),
+    certifications: str = Form("")
+):
+    admin_required(request)
+    values = (name, role, tagline, location, about, email, whatsapp, instagram,
+              availability, education, skills, languages, certifications)
+    with connect() as conn:
+        conn.execute("""UPDATE profile SET name=?, role=?, tagline=?, location=?, about=?,
+            email=?, whatsapp=?, instagram=?, availability=?, education=?, skills=?,
+            languages=?, certifications=? WHERE id=1""", values)
+    return RedirectResponse("/admin?saved=1", status_code=303)
+
+@app.post("/admin/projects")
+async def add_project(request: Request, title: str = Form(...), category: str = Form(""),
+                       description: str = Form(""), url: str = Form("")):
+    admin_required(request)
+    with connect() as conn:
+        conn.execute("INSERT INTO projects (title,category,description,url) VALUES (?,?,?,?)",
+                     (title, category, description, url))
+    return RedirectResponse("/admin?saved=1#projects", status_code=303)
+
+@app.post("/admin/projects/{project_id}/delete")
+async def delete_project(request: Request, project_id: int):
+    admin_required(request)
+    with connect() as conn:
+        conn.execute("DELETE FROM projects WHERE id=?", (project_id,))
+    return RedirectResponse("/admin?saved=1#projects", status_code=303)

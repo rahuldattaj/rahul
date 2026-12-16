@@ -12,15 +12,85 @@ from starlette.middleware.sessions import SessionMiddleware
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR.parent / ".env")
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DB_PATH = BASE_DIR / "portfolio.db"
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "rahul")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "change-me-now")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "dev-secret-change-before-deploy")
 
-app = FastAPI(title="Rahul Datta Juturu | Portfolio")
-app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, same_site="lax", https_only=False)
-app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
-templates = Jinja2Templates(directory=BASE_DIR / "templates")
+if DATABASE_URL:
+    import psycopg
+    from psycopg.rows import dict_row
+
+
+def connect():
+    """Use Neon PostgreSQL in deployment; use SQLite for local development."""
+    if DATABASE_URL:
+        raw = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+        return DatabaseConnection(raw, postgres=True)
+    raw = sqlite3.connect(DB_PATH)
+    raw.row_factory = sqlite3.Row
+    return DatabaseConnection(raw, postgres=False)
+
+
+class DatabaseConnection:
+    def __init__(self, raw, postgres=False):
+        self.raw = raw
+        self.postgres = postgres
+
+    def __enter__(self):
+        self.raw.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return self.raw.__exit__(exc_type, exc, tb)
+
+    def execute(self, sql, params=()):
+        if self.postgres:
+            sql = sql.replace("?", "%s")
+        return self.raw.execute(sql, params)
+
+
+def init_db():
+    with connect() as conn:
+        if DATABASE_URL:
+            conn.execute("""CREATE TABLE IF NOT EXISTS profile (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                name TEXT, role TEXT, tagline TEXT, location TEXT, about TEXT,
+                email TEXT, whatsapp TEXT, instagram TEXT, availability TEXT,
+                education TEXT, skills TEXT, languages TEXT, certifications TEXT
+            )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS projects (
+                id BIGSERIAL PRIMARY KEY,
+                title TEXT NOT NULL, category TEXT DEFAULT '', description TEXT DEFAULT '',
+                url TEXT DEFAULT ''
+            )""")
+        else:
+            conn.execute("""CREATE TABLE IF NOT EXISTS profile (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                name TEXT, role TEXT, tagline TEXT, location TEXT, about TEXT,
+                email TEXT, whatsapp TEXT, instagram TEXT, availability TEXT,
+                education TEXT, skills TEXT, languages TEXT, certifications TEXT
+            )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL, category TEXT DEFAULT '', description TEXT DEFAULT '',
+                url TEXT DEFAULT ''
+            )""")
+
+        row = conn.execute("SELECT id FROM profile WHERE id=1").fetchone()
+        if not row:
+            cols = ", ".join(DEFAULT_PROFILE.keys())
+            marks = ", ".join("?" for _ in DEFAULT_PROFILE)
+            conn.execute(f"INSERT INTO profile (id, {cols}) VALUES (1, {marks})",
+                         tuple(DEFAULT_PROFILE.values()))
+        count = conn.execute("SELECT COUNT(*) AS n FROM projects").fetchone()["n"]
+        if count == 0:
+            conn.execute("INSERT INTO projects (title,category,description,url) VALUES (?,?,?,?)",
+                         ("Personal edits", "VIDEO / VISUALS", "A space for the edits and visual experiments I create for the joy of making.", ""))
+            conn.execute("INSERT INTO projects (title,category,description,url) VALUES (?,?,?,?)",
+                         ("AI image experiments", "GENERATIVE ART", "Exploring ideas, styles and visual concepts with AI image-generation tools.", ""))
+
 
 DEFAULT_PROFILE = {
     "name": "Rahul Datta Juturu",
@@ -38,38 +108,13 @@ DEFAULT_PROFILE = {
     "certifications": "No certifications yet — currently focused on my B.Tech degree and building practical skills."
 }
 
-def connect():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-def init_db():
-    with connect() as conn:
-        conn.execute("""CREATE TABLE IF NOT EXISTS profile (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            name TEXT, role TEXT, tagline TEXT, location TEXT, about TEXT,
-            email TEXT, whatsapp TEXT, instagram TEXT, availability TEXT,
-            education TEXT, skills TEXT, languages TEXT, certifications TEXT
-        )""")
-        conn.execute("""CREATE TABLE IF NOT EXISTS projects (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            title TEXT NOT NULL, category TEXT DEFAULT '', description TEXT DEFAULT '',
-            url TEXT DEFAULT ''
-        )""")
-        row = conn.execute("SELECT id FROM profile WHERE id=1").fetchone()
-        if not row:
-            cols = ", ".join(DEFAULT_PROFILE.keys())
-            marks = ", ".join("?" for _ in DEFAULT_PROFILE)
-            conn.execute(f"INSERT INTO profile (id, {cols}) VALUES (1, {marks})",
-                         tuple(DEFAULT_PROFILE.values()))
-        count = conn.execute("SELECT COUNT(*) AS n FROM projects").fetchone()["n"]
-        if count == 0:
-            conn.execute("INSERT INTO projects (title,category,description,url) VALUES (?,?,?,?)",
-                         ("Personal edits", "VIDEO / VISUALS", "A space for the edits and visual experiments I create for the joy of making.", ""))
-            conn.execute("INSERT INTO projects (title,category,description,url) VALUES (?,?,?,?)",
-                         ("AI image experiments", "GENERATIVE ART", "Exploring ideas, styles and visual concepts with AI image-generation tools.", ""))
+app = FastAPI(title="Rahul Datta Juturu | Portfolio")
+app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, same_site="lax", https_only=bool(DATABASE_URL))
+app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
 init_db()
+
 
 def get_data():
     with connect() as conn:
@@ -77,16 +122,17 @@ def get_data():
         projects = [dict(r) for r in conn.execute("SELECT * FROM projects ORDER BY id DESC")]
     return profile, projects
 
+
 def admin_required(request: Request):
     if not request.session.get("admin"):
         raise HTTPException(status_code=401, detail="Please sign in at /admin/login")
 
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     profile, projects = get_data()
-    return templates.TemplateResponse(request=request, name="index.html", context={
-        "profile": profile, "projects": projects
-    })
+    return templates.TemplateResponse(request=request, name="index.html", context={"profile": profile, "projects": projects})
+
 
 @app.get("/admin", response_class=HTMLResponse)
 async def admin(request: Request):
@@ -97,23 +143,25 @@ async def admin(request: Request):
         "profile": profile, "projects": projects, "saved": request.query_params.get("saved")
     })
 
+
 @app.get("/admin/login", response_class=HTMLResponse)
 async def login_page(request: Request):
     return templates.TemplateResponse(request=request, name="login.html", context={"error": None})
+
 
 @app.post("/admin/login")
 async def login(request: Request, username: str = Form(...), password: str = Form(...)):
     if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
         request.session["admin"] = True
         return RedirectResponse("/admin", status_code=303)
-    return templates.TemplateResponse(request=request, name="login.html", context={
-        "error": "Incorrect username or password."
-    }, status_code=401)
+    return templates.TemplateResponse(request=request, name="login.html", context={"error": "Incorrect username or password."}, status_code=401)
+
 
 @app.post("/admin/logout")
 async def logout(request: Request):
     request.session.clear()
     return RedirectResponse("/", status_code=303)
+
 
 @app.post("/admin/profile")
 async def save_profile(
@@ -133,14 +181,16 @@ async def save_profile(
             languages=?, certifications=? WHERE id=1""", values)
     return RedirectResponse("/admin?saved=1", status_code=303)
 
+
 @app.post("/admin/projects")
 async def add_project(request: Request, title: str = Form(...), category: str = Form(""),
-                       description: str = Form(""), url: str = Form("")):
+                      description: str = Form(""), url: str = Form("")):
     admin_required(request)
     with connect() as conn:
         conn.execute("INSERT INTO projects (title,category,description,url) VALUES (?,?,?,?)",
                      (title, category, description, url))
     return RedirectResponse("/admin?saved=1#projects", status_code=303)
+
 
 @app.post("/admin/projects/{project_id}/delete")
 async def delete_project(request: Request, project_id: int):

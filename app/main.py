@@ -4,8 +4,8 @@ from dotenv import load_dotenv
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, Request, Form, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, Request, Form, HTTPException, UploadFile, File
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -77,6 +77,17 @@ def init_db():
                 title TEXT NOT NULL, category TEXT DEFAULT '', description TEXT DEFAULT '',
                 url TEXT DEFAULT ''
             )""")
+
+        # Store the display picture in the database so it survives Render restarts.
+        if DATABASE_URL:
+            conn.execute("ALTER TABLE profile ADD COLUMN IF NOT EXISTS portrait_image BYTEA")
+            conn.execute("ALTER TABLE profile ADD COLUMN IF NOT EXISTS portrait_mime TEXT")
+        else:
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(profile)").fetchall()}
+            if "portrait_image" not in columns:
+                conn.execute("ALTER TABLE profile ADD COLUMN portrait_image BLOB")
+            if "portrait_mime" not in columns:
+                conn.execute("ALTER TABLE profile ADD COLUMN portrait_mime TEXT")
 
         row = conn.execute("SELECT id FROM profile WHERE id=1").fetchone()
         if not row:
@@ -161,6 +172,36 @@ async def login(request: Request, username: str = Form(...), password: str = For
 async def logout(request: Request):
     request.session.clear()
     return RedirectResponse("/", status_code=303)
+
+
+@app.get("/profile/image")
+async def profile_image():
+    with connect() as conn:
+        row = conn.execute("SELECT portrait_image, portrait_mime FROM profile WHERE id=1").fetchone()
+    if not row or not row["portrait_image"]:
+        raise HTTPException(status_code=404, detail="No display picture uploaded")
+    return Response(content=bytes(row["portrait_image"]), media_type=row["portrait_mime"] or "image/jpeg",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.post("/admin/profile-image")
+async def upload_profile_image(request: Request, image: UploadFile = File(...)):
+    admin_required(request)
+    allowed = {"image/jpeg", "image/png", "image/webp"}
+    if image.content_type not in allowed:
+        raise HTTPException(status_code=400, detail="Please upload a JPG, PNG, or WEBP image.")
+    data = await image.read(5 * 1024 * 1024 + 1)
+    if not data or len(data) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Image must be smaller than 5 MB.")
+    signatures = {"image/jpeg": data.startswith(b"\xff\xd8\xff"),
+                  "image/png": data.startswith(b"\x89PNG\r\n\x1a\n"),
+                  "image/webp": len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"}
+    if not signatures.get(image.content_type, False):
+        raise HTTPException(status_code=400, detail="The selected file is not a valid image of that type.")
+    with connect() as conn:
+        conn.execute("UPDATE profile SET portrait_image=?, portrait_mime=? WHERE id=1",
+                     (data, image.content_type))
+    return RedirectResponse("/admin?saved=1", status_code=303)
 
 
 @app.post("/admin/profile")

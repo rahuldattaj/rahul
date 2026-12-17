@@ -15,7 +15,7 @@
     <div class="paper-grid"></div><div class="intro-folder">
       <div class="folder-tab">A LITTLE ABOUT ME</div><div class="intro-note"><span class="marker">HI!</span><p>My name is <b>{{ profile.name }}</b>. {{ profile.about }}</p><div class="intro-signoff">NICE TO MEET YOU :)</div></div>
     </div>
-    <div class="portrait-frame"><div class="portrait-tape"></div><div class="portrait-placeholder"><span>RDJ</span><small>YOUR PHOTO<br>GOES HERE</small></div><div class="name-tag"><small>HELLO, MY NAME IS</small><b>RAHUL :)</b></div></div>
+    <div class="portrait-frame"><div class="portrait-tape"></div>{% if profile.portrait_image %}<img class="portrait-photo" src="/profile/image" alt="{{ profile.name }}">{% else %}<div class="portrait-placeholder"><span>RDJ</span><small>YOUR PHOTO<br>GOES HERE</small></div>{% endif %}<div class="name-tag"><small>HELLO, MY NAME IS</small><b>RAHUL :)</b></div></div>
     <div class="intro-caption">{{ profile.role }}<br><span>{{ profile.location }}</span></div>
     <span class="doodle doodle-star">✳</span><span class="doodle doodle-arrow">↗</span>
   </section>

@@ -1,11 +1,101 @@
 {% extends "base.html" %}{% block title %}Portfolio Admin — RDJ{% endblock %}{% block body %}
 <header class="admin-top wrap"><a class="brand" href="/">RDJ<span>®</span></a><div><a href="/" target="_blank">VIEW SITE ↗</a><form method="post" action="/admin/logout"><button class="text-button">LOG OUT</button></form></div></header>
 <main class="admin-wrap"><div class="admin-heading"><p class="section-no">CONTROL ROOM / 01</p><h1>Manage your<br><span class="muted-text">portfolio.</span></h1><p class="muted">Edit the details shown on your public website.</p>{% if saved %}<div class="success">Changes saved successfully.</div>{% endif %}</div>
-<section class="admin-panel portrait-admin"><p class="section-no">DISPLAY PICTURE</p><h2>Update your portrait</h2><div class="portrait-upload-row">{% if profile.portrait_image %}<img class="admin-portrait-preview" src="/profile/image?v={{ range(1, 999999)|random }}" alt="Current display picture">{% else %}<div class="admin-portrait-empty">NO PHOTO<br>UPLOADED</div>{% endif %}<form method="post" action="/admin/profile-image" enctype="multipart/form-data" class="portrait-upload-form"><label>CHOOSE A PHOTO<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label><p class="hint">JPG, PNG or WEBP · Maximum 5 MB</p><button class="button" type="submit">UPLOAD DISPLAY PICTURE ↗</button></form></div></section>
+<section class="admin-panel portrait-admin">
+<p class="section-no">DISPLAY PICTURE</p><h2>Update your portrait</h2>
+<div class="portrait-upload-row">
+  {% if profile.portrait_image %}<img class="admin-portrait-preview" src="/profile/image?v={{ range(1, 999999)|random }}" alt="Current display picture">{% else %}<div class="admin-portrait-empty">NO PHOTO<br>UPLOADED</div>{% endif %}
+  <form id="portraitUploadForm" method="post" action="/admin/profile-image" enctype="multipart/form-data" class="portrait-upload-form">
+    <label>CHOOSE A PHOTO<input id="portraitFile" type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label>
+    <p class="hint">JPG, PNG or WEBP · Maximum 5 MB. Choose any image ratio, then crop it to fit the portfolio frame.</p>
+    <div id="cropEditor" class="crop-editor" hidden>
+      <div class="crop-stage"><img id="cropSource" alt="Image to crop"></div>
+      <div class="crop-controls"><button class="crop-control" type="button" id="zoomOut">−</button><button class="crop-control" type="button" id="zoomIn">＋</button><button class="crop-control" type="button" id="cropReset">RESET CROP</button></div>
+      <p class="hint">Drag the image to reposition it. Use the buttons to zoom. The crop matches your website's photo frame.</p>
+    </div>
+    <button class="button" id="uploadCropped" type="submit" disabled> CROP &amp; UPLOAD ↗</button>
+    <p id="cropStatus" class="hint" role="status"></p>
+  </form>
+</div></section>
 <form class="admin-form" method="post" action="/admin/profile">
 <section class="admin-panel"><p class="section-no">01 — INTRODUCTION</p><div class="form-grid"><label>FULL NAME<input name="name" value="{{ profile.name }}" required></label><label>ROLE / TITLE<input name="role" value="{{ profile.role }}"></label><label class="wide">TAGLINE<input name="tagline" value="{{ profile.tagline }}"></label><label>LOCATION<input name="location" value="{{ profile.location }}"></label><label>AVAILABILITY TEXT<input name="availability" value="{{ profile.availability }}"></label><label class="wide">ABOUT<textarea name="about" rows="5">{{ profile.about }}</textarea></label></div></section>
 <section class="admin-panel"><p class="section-no">02 — CONTACT LINKS</p><div class="form-grid"><label>EMAIL ADDRESS<input name="email" type="email" value="{{ profile.email }}" placeholder="you@example.com"></label><label>WHATSAPP NUMBER<input name="whatsapp" value="{{ profile.whatsapp }}" placeholder="Country code + number, e.g. 91..."></label><label class="wide">INSTAGRAM USERNAME OR URL<input name="instagram" value="{{ profile.instagram }}" placeholder="@username or https://instagram.com/username"></label></div><p class="hint">These are optional. They appear on your portfolio only after you add them.</p></section>
 <section class="admin-panel"><p class="section-no">03 — EDUCATION & SKILLS</p><div class="form-grid"><label class="wide">EDUCATION <small>One entry per line: Institution|Year|Details</small><textarea name="education" rows="6">{{ profile.education }}</textarea></label><label>SKILLS <small>One skill per line</small><textarea name="skills" rows="5">{{ profile.skills }}</textarea></label><label>LANGUAGES <small>One language per line</small><textarea name="languages" rows="5">{{ profile.languages }}</textarea></label><label class="wide">CERTIFICATIONS / NOTE<textarea name="certifications" rows="3">{{ profile.certifications }}</textarea></label></div></section>
 <button class="button save-button" type="submit">SAVE PROFILE CHANGES ↗</button></form>
 <section class="admin-panel projects-admin" id="projects"><p class="section-no">04 — CREATIVE PROJECTS</p><h2>Manage project cards</h2><form method="post" action="/admin/projects" class="form-grid add-project"><label>PROJECT TITLE<input name="title" required></label><label>CATEGORY<input name="category" placeholder="VIDEO / VISUALS"></label><label class="wide">DESCRIPTION<textarea name="description" rows="2"></textarea></label><label class="wide">OPTIONAL PROJECT LINK<input name="url" placeholder="https://..."></label><button class="button" type="submit">ADD PROJECT +</button></form><div class="admin-project-list">{% for p in projects %}<div><span><b>{{ p.title }}</b><small>{{ p.category }}</small></span><form method="post" action="/admin/projects/{{ p.id }}/delete" onsubmit="return confirm('Delete this project card?')"><button class="delete-button">DELETE ×</button></form></div>{% endfor %}</div></section>
-</main>{% endblock %}
+</main>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.js"></script>
+<script>
+(() => {
+  const form = document.getElementById('portraitUploadForm');
+  const fileInput = document.getElementById('portraitFile');
+  const image = document.getElementById('cropSource');
+  const editor = document.getElementById('cropEditor');
+  const upload = document.getElementById('uploadCropped');
+  const status = document.getElementById('cropStatus');
+  let cropper = null;
+  if (!form) return;
+
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      status.textContent = 'Please choose a JPG, PNG or WEBP image.';
+      fileInput.value = ''; return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      status.textContent = 'Please choose an image smaller than 5 MB.';
+      fileInput.value = ''; return;
+    }
+    if (cropper) { cropper.destroy(); cropper = null; }
+    image.onload = () => {
+      editor.hidden = false;
+      cropper = new Cropper(image, {
+        aspectRatio: 386 / 330,
+        viewMode: 1,
+        dragMode: 'move',
+        autoCropArea: 0.9,
+        responsive: true,
+        background: false,
+        guides: true,
+        center: true,
+        movable: true,
+        zoomable: true,
+        zoomOnWheel: true,
+        rotatable: false,
+        scalable: false
+      });
+      upload.disabled = false;
+      status.textContent = 'Adjust the crop, then select CROP & UPLOAD.';
+    };
+    image.src = URL.createObjectURL(file);
+  });
+  document.getElementById('zoomIn').addEventListener('click', () => cropper && cropper.zoom(0.1));
+  document.getElementById('zoomOut').addEventListener('click', () => cropper && cropper.zoom(-0.1));
+  document.getElementById('cropReset').addEventListener('click', () => cropper && cropper.reset());
+
+  form.addEventListener('submit', async (event) => {
+    if (!cropper) {
+      event.preventDefault(); status.textContent = 'Choose an image and adjust its crop first.'; return;
+    }
+    event.preventDefault();
+    upload.disabled = true;
+    status.textContent = 'Preparing your cropped image…';
+    try {
+      const canvas = cropper.getCroppedCanvas({width: 1160, height: 990, imageSmoothingEnabled: true, imageSmoothingQuality: 'high'});
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+      if (!blob) throw new Error('Could not create the cropped image.');
+      const croppedFile = new File([blob], 'portfolio-portrait.jpg', {type: 'image/jpeg'});
+      const transfer = new DataTransfer();
+      transfer.items.add(croppedFile);
+      fileInput.files = transfer.files;
+      form.submit();
+    } catch (error) {
+      status.textContent = error.message || 'Cropping failed. Please try another image.';
+      upload.disabled = false;
+    }
+  });
+})();
+</script>
+{% endblock %}

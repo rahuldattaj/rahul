@@ -58,7 +58,7 @@ def init_db():
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 name TEXT, role TEXT, tagline TEXT, location TEXT, about TEXT,
                 email TEXT, whatsapp TEXT, instagram TEXT, availability TEXT,
-                education TEXT, skills TEXT, languages TEXT, certifications TEXT
+                education TEXT, skills TEXT, languages TEXT, programming_languages TEXT, certifications TEXT
             )""")
             conn.execute("""CREATE TABLE IF NOT EXISTS projects (
                 id BIGSERIAL PRIMARY KEY,
@@ -70,7 +70,7 @@ def init_db():
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 name TEXT, role TEXT, tagline TEXT, location TEXT, about TEXT,
                 email TEXT, whatsapp TEXT, instagram TEXT, availability TEXT,
-                education TEXT, skills TEXT, languages TEXT, certifications TEXT
+                education TEXT, skills TEXT, languages TEXT, programming_languages TEXT, certifications TEXT
             )""")
             conn.execute("""CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -82,12 +82,19 @@ def init_db():
         if DATABASE_URL:
             conn.execute("ALTER TABLE profile ADD COLUMN IF NOT EXISTS portrait_image BYTEA")
             conn.execute("ALTER TABLE profile ADD COLUMN IF NOT EXISTS portrait_mime TEXT")
+            conn.execute("ALTER TABLE profile ADD COLUMN IF NOT EXISTS programming_languages TEXT")
         else:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(profile)").fetchall()}
             if "portrait_image" not in columns:
                 conn.execute("ALTER TABLE profile ADD COLUMN portrait_image BLOB")
             if "portrait_mime" not in columns:
                 conn.execute("ALTER TABLE profile ADD COLUMN portrait_mime TEXT")
+            if "programming_languages" not in columns:
+                conn.execute("ALTER TABLE profile ADD COLUMN programming_languages TEXT")
+
+        # Populate the new field for existing installations without overwriting user edits.
+        conn.execute("UPDATE profile SET programming_languages=? WHERE id=1 AND (programming_languages IS NULL OR programming_languages='')",
+                     (DEFAULT_PROFILE["programming_languages"],))
 
         row = conn.execute("SELECT id FROM profile WHERE id=1").fetchone()
         if not row:
@@ -116,6 +123,7 @@ DEFAULT_PROFILE = {
     "education": "B.Tech — CSE (AI & ML)|2024–2028|Currently pursuing · Third year\nIntermediate — Narayana, Proddatur|2022–2024|Completed\nSchooling — Montessori, Kurnool|5th to 10th grade|Completed 10th in 2022",
     "skills": "Video Editing\nAI Image Generation\nPhoto Editing\nCreative Visual Storytelling",
     "languages": "English\nTelugu",
+    "programming_languages": "Python\nC\nJava",
     "certifications": "No certifications yet — currently focused on my B.Tech degree and building practical skills."
 }
 
@@ -211,15 +219,15 @@ async def save_profile(
     location: str = Form(""), about: str = Form(""), email: str = Form(""),
     whatsapp: str = Form(""), instagram: str = Form(""), availability: str = Form(""),
     education: str = Form(""), skills: str = Form(""), languages: str = Form(""),
-    certifications: str = Form("")
+    programming_languages: str = Form(""), certifications: str = Form("")
 ):
     admin_required(request)
     values = (name, role, tagline, location, about, email, whatsapp, instagram,
-              availability, education, skills, languages, certifications)
+              availability, education, skills, languages, programming_languages, certifications)
     with connect() as conn:
         conn.execute("""UPDATE profile SET name=?, role=?, tagline=?, location=?, about=?,
             email=?, whatsapp=?, instagram=?, availability=?, education=?, skills=?,
-            languages=?, certifications=? WHERE id=1""", values)
+            languages=?, programming_languages=?, certifications=? WHERE id=1""", values)
     return RedirectResponse("/admin?saved=1", status_code=303)
 
 
